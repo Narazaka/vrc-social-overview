@@ -47,15 +47,20 @@ const LAUNCH_TITLE = 'クリックでゲームで開く（招待は送りませ�
 
 // VRChat を起動してよいかを確かめる。閉じたときの returnValue で答えを返す（Esc で閉じたら「やめる」）
 function askLaunch(): Promise<boolean> {
-  const dialog = document.createElement('dialog');
-  dialog.className = 'confirm';
-  dialog.innerHTML = `
-    <p class="confirm-title">VRChat が起動していないようです</p>
-    <p>このアカウントでゲーム内にいません。VRChat を起動して、このインスタンスに入りますか？</p>
-    <form method="dialog">
-      <button value="" autofocus>やめる</button>
-      <button value="launch" class="primary">起動して入る</button>
-    </form>`;
+  const dialog = (
+    <dialog class="confirm">
+      <p class="confirm-title">VRChat が起動していないようです</p>
+      <p>このアカウントでゲーム内にいません。VRChat を起動して、このインスタンスに入りますか？</p>
+      <form method="dialog">
+        <button value="" autofocus>
+          やめる
+        </button>
+        <button value="launch" class="primary">
+          起動して入る
+        </button>
+      </form>
+    </dialog>
+  ) as HTMLDialogElement;
   document.body.append(dialog);
   // ダイアログの外（背景）を押しても「やめる」として閉じる。背景を押したときもクリックの対象はダイアログ自身になるので、位置で見分ける
   dialog.addEventListener('click', e => {
