@@ -14,6 +14,10 @@ export type Server = {
   friends: Friend[];
   // インスタンスの人数。無ければ 1 人
   counts?: Record<string, number>;
+  // インスタンスの応答に足す項目（待機列など）
+  details?: Record<string, { queueSize?: number; closedAt?: string | null }>;
+  // お気に入りのフレンドの名前
+  favorites?: string[];
   groupInstances?: string[];
   fail?: { all?: Failure; friends?: Failure; instances?: Failure; groups?: Failure };
   // フレンド一覧の 1 ページの内容を決めてから返すまでの間に行うこと
@@ -126,18 +130,26 @@ export class App {
       return ok({
         instances: (server.groupInstances ?? []).map(location => {
           const worldId = location.split(':')[0]!;
-          return { location, worldId, userCount: 12, world: world(worldId) };
+          return { location, worldId, userCount: 12, world: world(worldId), ...server.details?.[location] };
         }),
       });
     }
     if (path.startsWith('/instances/')) {
       if (server.fail?.instances) return failed(server.fail.instances);
       const location = decodeURIComponent(path.slice('/instances/'.length));
-      return ok({ userCount: server.counts?.[location] ?? 1, capacity: 40, world: world(location.split(':')[0]!) });
+      return ok({
+        userCount: server.counts?.[location] ?? 1,
+        world: world(location.split(':')[0]!),
+        ...server.details?.[location],
+      });
     }
     if (path.startsWith('/worlds/')) return ok(world(path.slice('/worlds/'.length)));
     if (path.startsWith('/groups/')) return ok({ name: 'Group', iconUrl: '' });
-    if (path.startsWith('/favorite')) return ok([]);
+    if (path === '/favorite/groups') return ok([{ name: 'group_0', displayName: 'お気に入り 1' }]);
+    if (path === '/favorites') {
+      const names = Number(query.get('offset')) ? [] : (server.favorites ?? []);
+      return ok(names.map(name => ({ favoriteId: `usr_${name}`, tags: ['group_0'] })));
+    }
     if (path === '/auth') return ok({ token: 'token' });
     return failed(404);
   }

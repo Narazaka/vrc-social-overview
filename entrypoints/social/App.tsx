@@ -8,6 +8,7 @@ import { motion, persisted, setMotion } from './settings';
 import {
   byLoc,
   instanceOf,
+  joinable,
   load,
   loadGroupInstances,
   openDrawer,
@@ -80,6 +81,12 @@ const THEMES = { dark: 'ダーク', light: 'ライト', system: '自動' };
 const [theme, setTheme] = persisted('theme', 'dark', keysOf(THEMES));
 const [favMode, setFavMode] = persisted<'grouped' | 'mixed'>('favMode', 'grouped', ['grouped', 'mixed']);
 
+// 絞り込み（どのタブにも同じように効く）
+const [onlyJoinable, setOnlyJoinable] = persisted<boolean>('onlyJoinable', false);
+const [onlyFav, setOnlyFav] = persisted<boolean>('onlyFav', false);
+const isFav = (f: Friend) => f.id in state.favTags;
+const matches = (f: Friend) => (!onlyFav() || isFav(f)) && (!onlyJoinable() || (inWorld(f) && joinable(f.location)));
+
 // 操作部品。選択肢はラジオボタンではなく並べたボタンにし、見た目と操作をそろえる
 // 選択肢を並べて 1 クリックで切り替えられるようにする（options の値は表示名、または先頭が表示名の配列）。disabled の選択肢は選べない
 function Segmented<K extends string>(p: {
@@ -116,6 +123,26 @@ const Ctl = (p: { label: string; children: JSX.Element }) => (
     <span class="ctl-label">{p.label}</span>
     {p.children}
   </span>
+);
+
+const JOINABLE_TITLE = '満員・待機列あり・閉じたインスタンス・招待制・ゲーム外のフレンドを隠す';
+const Filters = (p: { fav?: boolean }) => (
+  <Ctl label="絞り込み">
+    <Toggle value={onlyJoinable()} set={setOnlyJoinable} title={JOINABLE_TITLE}>
+      入れる場所だけ
+    </Toggle>
+    <Show when={p.fav}>
+      <Toggle value={onlyFav()} set={setOnlyFav} title="お気に入りのフレンドがいるものだけにする">
+        お気に入りだけ
+      </Toggle>
+    </Show>
+  </Ctl>
+);
+// 絞り込みを切り替えたときは、隠れるカードを 1 枚ずつ消える様子として見せず、一覧ごと作り直す
+const Filtered = (p: { children: JSX.Element }) => (
+  <Show when={`${onlyJoinable()} ${onlyFav()}`} keyed>
+    {p.children}
+  </Show>
 );
 
 // 並びの設定。第 1 条件で同じだったものを第 2 条件で並べ、それぞれ逆順にできる（開き直しても保つ）
@@ -162,12 +189,13 @@ const groupSort = sortSetting('group', GROUP_SORTS, 'users');
 
 // ワールドにいる人・ゲーム内で private の人・ゲーム外（Web・モバイル）の人は別の行から並べる
 function FriendSection(p: { title: string; group?: string; list: Friend[] }) {
-  const visible = () => (showOutside() ? p.list : p.list.filter(f => !outsideGame(f)));
+  const list = () => p.list.filter(matches);
+  const visible = () => (showOutside() ? list() : list().filter(f => !outsideGame(f)));
   // 空になっても入れ物は残す（最初の 1 枚が入ったときも出現として見せるため。空の間は CSS で詰める）
-  const grid = (list: () => Friend[]) => (
+  const grid = (friends: () => Friend[]) => (
     <div class="grid">
       <Reorder>
-        <For each={sortBy(list(), friendSort.specs())}>{f => <FriendCard f={f} />}</For>
+        <For each={sortBy(friends(), friendSort.specs())}>{f => <FriendCard f={f} />}</For>
       </Reorder>
     </div>
   );
@@ -176,15 +204,15 @@ function FriendSection(p: { title: string; group?: string; list: Friend[] }) {
       <h2 class={p.group ? `fav-${p.group}` : undefined}>
         {p.title} ({visible().length})
       </h2>
-      {grid(() => p.list.filter(inWorld))}
-      {grid(() => p.list.filter(inPrivate))}
-      <Show when={showOutside()}>{grid(() => p.list.filter(outsideGame))}</Show>
+      {grid(() => list().filter(inWorld))}
+      {grid(() => list().filter(inPrivate))}
+      <Show when={showOutside()}>{grid(() => list().filter(outsideGame))}</Show>
     </section>
   );
 }
 
 function FriendsTab() {
-  const favs = () => state.friends.filter(f => f.id in state.favTags);
+  const favs = () => state.friends.filter(isFav);
   return (
     <>
       <div class="modes">
@@ -192,53 +220,70 @@ function FriendsTab() {
           <Segmented options={{ grouped: 'グループ別', mixed: 'まとめて' }} value={favMode()} set={setFavMode} />
         </Ctl>
         <friendSort.Control />
+        <Filters fav />
       </div>
-      <Show when={favMode() === 'grouped'} fallback={<FriendSection title="お気に入り" list={favs()} />}>
-        <For each={state.favGroups}>
-          {g => (
-            <FriendSection
-              title={g.displayName}
-              group={g.name}
-              list={favs().filter(f => state.favTags[f.id]?.includes(g.name))}
-            />
-          )}
-        </For>
-      </Show>
-      <FriendSection title="その他のフレンド" list={state.friends.filter(f => !(f.id in state.favTags))} />
+      <Filtered>
+        <Show when={favMode() === 'grouped'} fallback={<FriendSection title="お気に入り" list={favs()} />}>
+          <For each={state.favGroups}>
+            {g => (
+              <FriendSection
+                title={g.displayName}
+                group={g.name}
+                list={favs().filter(f => state.favTags[f.id]?.includes(g.name))}
+              />
+            )}
+          </For>
+        </Show>
+        <Show when={!onlyFav()}>
+          <FriendSection title="その他のフレンド" list={state.friends.filter(f => !isFav(f))} />
+        </Show>
+      </Filtered>
     </>
   );
 }
 
 function InstancesTab() {
-  const locs = () => sortBy([...byLoc().keys()], instanceSort.specs());
-  const privates = () => state.friends.filter(inPrivate);
-  const outside = () => state.friends.filter(outsideGame);
+  const locs = () =>
+    sortBy(
+      [...byLoc()].filter(([, members]) => members.some(matches)).map(([loc]) => loc),
+      instanceSort.specs(),
+    );
+  const privates = () => state.friends.filter(f => inPrivate(f) && matches(f));
+  const outside = () => state.friends.filter(f => outsideGame(f) && matches(f));
   return (
     <>
       <div class="modes">
         <instanceSort.Control />
+        <Filters fav />
       </div>
-      <div class="grid">
-        <Reorder>
-          <For each={locs()}>{loc => <InstanceCard loc={loc} />}</For>
-        </Reorder>
-      </div>
-      <div class="others">
-        <h2>private ({privates().length})</h2>
-        <div class="members">
+      <Filtered>
+        <div class="grid">
           <Reorder>
-            <For each={privates()}>{f => <Member f={f} />}</For>
+            <For each={locs()}>{loc => <InstanceCard loc={loc} />}</For>
           </Reorder>
         </div>
-        <Show when={showOutside()}>
-          <h2>Web・モバイル ({outside().length})</h2>
-          <div class="members outside">
-            <Reorder>
-              <For each={outside()}>{f => <Member f={f} />}</For>
-            </Reorder>
+        <Show when={!locs().length && (onlyJoinable() || onlyFav())}>
+          <p class="empty">条件に合うインスタンスはありません</p>
+        </Show>
+        <Show when={!onlyJoinable()}>
+          <div class="others">
+            <h2>private ({privates().length})</h2>
+            <div class="members">
+              <Reorder>
+                <For each={privates()}>{f => <Member f={f} />}</For>
+              </Reorder>
+            </div>
+            <Show when={showOutside()}>
+              <h2>Web・モバイル ({outside().length})</h2>
+              <div class="members outside">
+                <Reorder>
+                  <For each={outside()}>{f => <Member f={f} />}</For>
+                </Reorder>
+              </div>
+            </Show>
           </div>
         </Show>
-      </div>
+      </Filtered>
     </>
   );
 }
@@ -274,6 +319,7 @@ function GroupsTab() {
           {state.groupInstancesLoading ? '更新中…' : '更新'}
         </button>
         <groupSort.Control />
+        <Filters />
         <Show
           when={state.groupInstancesError}
           fallback={
@@ -289,30 +335,40 @@ function GroupsTab() {
           {error => <span class="updated failed">取得に失敗しました: {error()}（1 分ごとに取り直します）</span>}
         </Show>
       </div>
-      <GroupList />
+      <Filtered>
+        <GroupList />
+      </Filtered>
     </>
   );
 }
 
 // 加入しているグループのインスタンスを、グループごとに人数の多い順で並べる
 function GroupList() {
+  const locs = () => (state.groupInstances ?? []).filter(loc => !onlyJoinable() || joinable(loc));
   const usersOf = (locs: string[]) => locs.reduce((n, loc) => n + Math.max(usersIn(loc), 0), 0);
   const locsOf = (groupId: string) =>
     sortBy(
-      (state.groupInstances ?? []).filter(loc => ownerIdOf(loc) === groupId),
+      locs().filter(loc => ownerIdOf(loc) === groupId),
       groupSort.specs(),
     );
   const groups = createMemo(() =>
-    [...new Set((state.groupInstances ?? []).map(loc => ownerIdOf(loc)!))].toSorted(
-      (a, b) => usersOf(locsOf(b)) - usersOf(locsOf(a)),
-    ),
+    [...new Set(locs().map(loc => ownerIdOf(loc)!))].toSorted((a, b) => usersOf(locsOf(b)) - usersOf(locsOf(a))),
   );
   return (
     <Show
       when={state.groupInstances}
       fallback={<p class="empty">{state.groupInstancesError ? 'まだ取得できていません' : '読み込み中…'}</p>}
     >
-      <Show when={groups().length} fallback={<p class="empty">加入しているグループのインスタンスはありません</p>}>
+      <Show
+        when={groups().length}
+        fallback={
+          <p class="empty">
+            {state.groupInstances?.length
+              ? '条件に合うインスタンスはありません'
+              : '加入しているグループのインスタンスはありません'}
+          </p>
+        }
+      >
         <For each={groups()}>
           {groupId => (
             <section>
@@ -344,11 +400,12 @@ export function App() {
     if (theme() === 'system') delete root.dataset.theme;
     else root.dataset.theme = theme();
   });
-  // 表示中のタブがインスタンスの人数で並べているときは、画面の外のインスタンスの人数も取る
+  // 表示中のタブがインスタンスの人数で並べているか、入れる場所だけに絞っているときは、画面の外のインスタンスの人数も取る
   // （グループタブはグループのインスタンスの取得で全部の人数が分かる）
   createEffect(() =>
     setCountsForAll(
-      (tab() === 'friends' && friendSort.uses('users')) || (tab() === 'instances' && instanceSort.uses('users')),
+      (tab() === 'friends' && (onlyJoinable() || friendSort.uses('users'))) ||
+        (tab() === 'instances' && (onlyJoinable() || instanceSort.uses('users'))),
     ),
   );
   const loading = () => state.progress.done < state.progress.total;
@@ -356,7 +413,7 @@ export function App() {
     if (!state.me) return '読み込み中…';
     if (!state.friends.length) return `${state.me} / フレンド一覧を取得中…`;
     const outside = state.friends.filter(outsideGame).length;
-    const favs = state.friends.filter(f => f.id in state.favTags).length;
+    const favs = state.friends.filter(isFav).length;
     return `${state.me} / オンライン ${state.friends.length} 人（ゲーム内 ${state.friends.length - outside} / Web・モバイル ${outside}、お気に入り ${favs}）/ インスタンス ${byLoc().size} か所`;
   };
   return (

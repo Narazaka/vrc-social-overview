@@ -12,11 +12,13 @@ import {
   fetchWorld,
   fetchMe,
   fetchOwner,
+  instanceType,
   inWorld,
   ownerIdOf,
   worldIdOf,
   type FavoriteGroup,
   type Friend,
+  type Instance,
   type Owner,
   type World,
 } from '@/lib/vrchat';
@@ -31,8 +33,7 @@ const worldCache = ttlStore<World>('worlds', 2000);
 // 人数は流動的なので短時間だけ使い回す。members は取得時にそのインスタンスにいたフレンドで、
 // 顔ぶれが変わっていたら人数も変わっているはずなので TTL 内でも取り直す
 const INSTANCE_TTL = MINUTE;
-// name はインスタンスに付けられた名前（そのインスタンスの間は変わらないので人数と一緒に保存する）
-const instanceCache = ttlStore<{ userCount: number; members: string; name?: string }>('instances', 500);
+const instanceCache = ttlStore<InstanceDetail & { members: string }>('instances', 500);
 // オーナーの名前・アイコンは変わることがまれ
 const OWNER_TTL = DAY;
 const ownerCache = ttlStore<Owner>('owners', 2000);
@@ -52,8 +53,16 @@ const slimWorld = (w: World): World => ({
 export type LogEntry = { at: number; type: string; userId: string; name: string; loc?: string; text?: string };
 const MAX_LOG = 500;
 
+// インスタンスの応答のうち表示に使う項目。queue: 待機列の人数（いなければ無し）。closedAt: 新しく入れなくなる時刻
+type InstanceDetail = { userCount: number; name?: string; queue?: number; closedAt?: number };
+const pickInstance = (i: Instance): InstanceDetail => ({
+  userCount: i.userCount,
+  name: i.displayName || undefined,
+  queue: i.queueSize || undefined,
+  closedAt: i.closedAt ? Date.parse(i.closedAt) : undefined,
+});
 // stale: 人数が未確定（前回の値や推定値を出していて、取り直し中または取り直し待ち）
-export type InstanceState = { userCount: number; stale?: boolean; name?: string; error?: undefined };
+export type InstanceState = InstanceDetail & { stale: boolean; error?: undefined };
 
 export const [state, setState] = createStore({
   me: undefined as string | undefined,
@@ -116,8 +125,9 @@ const memberKey = (fs: Friend[]) =>
     .sort()
     .join(',');
 
-// ストアの setState はオブジェクトをマージするので、前に失敗したときの error を明示して消す
-const setInstance = (loc: string, i: InstanceState) => setState('instances', loc, { ...i, error: undefined });
+// ストアの setState はオブジェクトをマージするので、無くなった項目や前に失敗したときの error が残らないよう全部の項目を書く
+const setInstance = (loc: string, { userCount, name, queue, closedAt }: InstanceDetail, stale: boolean) =>
+  setState('instances', loc, { userCount, name, queue, closedAt, stale, error: undefined });
 
 // 取得中のインスタンス。取得中に顔ぶれが変わっても重ねて取らない
 const inFlight = new Set<string>();
@@ -125,13 +135,13 @@ const inFlight = new Set<string>();
 // 人数を取り直す（インスタンスの応答に含まれるワールド情報も更新する）。取り直すまでは前回の値を古い値として出す
 function refreshInstance(loc: string, members: string) {
   const old = instanceCache.any(loc);
-  if (old) setInstance(loc, { userCount: old.userCount, stale: true });
+  if (old) setInstance(loc, old, true);
   inFlight.add(loc);
   track(fetchInstance(loc).finally(() => inFlight.delete(loc))).then(
     i => {
-      const name = i.displayName || undefined;
-      setInstance(loc, { userCount: i.userCount, stale: false, name });
-      instanceCache.set(loc, { userCount: i.userCount, members, name });
+      const detail = pickInstance(i);
+      setInstance(loc, detail, false);
+      instanceCache.set(loc, { ...detail, members });
       setWorld(worldIdOf(loc), i.world);
     },
     e => setState('instances', loc, { error: (e as Error).message }),
@@ -148,6 +158,20 @@ export const favClass = (id: string) => {
 let allFriendIds = new Set<string>();
 let myGroupIds = new Set<string>();
 export const isMyGroup = (id: string) => myGroupIds.has(id);
+
+// 今すぐ入れそうか。人数などがまだ分からない間は、入れるものとして扱う
+export function joinable(loc: string): boolean {
+  const kind = instanceType(loc)[1];
+  if (kind === 'invite' || kind === 'invite-plus') return false;
+  // メンバー限定のグループインスタンスは、加入していなければ入れない
+  if (kind === 'group-members' && !isMyGroup(ownerIdOf(loc) ?? '')) return false;
+  const i = instanceOf(loc);
+  if (!i) return true;
+  const capacity = worldOf(loc)?.capacity;
+  const full = !!capacity && i.userCount >= capacity;
+  const closed = i.closedAt !== undefined && i.closedAt <= Date.now();
+  return !full && !i.queue && !closed;
+}
 
 // kind: オーナーとの関係。friend はオンラインなら friend に本人の情報が入る
 export type OwnerView = Owner & { kind: 'friend' | 'stranger' | 'group-member' | 'group'; friend?: Friend };
@@ -170,14 +194,14 @@ const refreshScheduled = new Set<string>();
 function applyCachedCount(loc: string, members: Friend[], key: string): boolean {
   const cached = instanceCache.fresh(loc, INSTANCE_TTL);
   if (cached?.members === key) {
-    setInstance(loc, { userCount: cached.userCount, stale: false, name: cached.name });
+    setInstance(loc, cached, false);
     return true;
   }
   const old = instanceCache.any(loc);
   // 顔ぶれ（members）を保存するようになる前の記録が残っていることがあるので、無ければ推定しない
   if (typeof old?.members === 'string') {
     const estimate = old.userCount + members.length - old.members.split(',').length;
-    setInstance(loc, { userCount: Math.max(estimate, members.length), stale: true, name: old.name });
+    setInstance(loc, { ...old, userCount: Math.max(estimate, members.length) }, true);
   }
   return false;
 }
@@ -452,11 +476,11 @@ export async function loadGroupInstances(minAge: number) {
     const list = await track(fetchGroupInstances(myId));
     for (const i of list) {
       setWorld(i.worldId, i.world);
-      const name = i.displayName || undefined;
-      setInstance(i.location, { userCount: i.userCount, stale: false, name });
+      const detail = pickInstance(i);
+      setInstance(i.location, detail, false);
       // フレンドがいるインスタンスは、人数を取ったばかりとして記録し、すぐに取り直さないようにする
       const members = byLoc().get(i.location);
-      if (members) instanceCache.set(i.location, { userCount: i.userCount, members: memberKey(members), name });
+      if (members) instanceCache.set(i.location, { ...detail, members: memberKey(members) });
       syncOwner(i.location);
     }
     setState(

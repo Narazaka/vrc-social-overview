@@ -15,6 +15,7 @@ import {
   placeIcon,
   openInGame,
   isInGame,
+  isAgeGated,
 } from '@/lib/vrchat';
 import { canAnimate, Reorder } from './motion';
 import { byLoc, favClass, instanceOf, openDrawer, ownerOf, requestAvatar, setShown, state, worldOf } from './state';
@@ -205,6 +206,20 @@ function Capacity(p: { n: number; cap: number | undefined; stale?: boolean }) {
   );
 }
 
+// 閉じたインスタンスか、閉じる時刻が決まっているもの
+function Closing(p: { at: number }) {
+  const closed = () => p.at <= Date.now();
+  const time = () => new Date(p.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+  return (
+    <span
+      class="badge closing"
+      title={`${new Date(p.at).toLocaleString('ja-JP')} ${closed() ? 'に閉じました（新しく入れません）' : 'に閉じる予定です'}`}
+    >
+      {closed() ? '閉' : `〜${time()}`}
+    </span>
+  );
+}
+
 function InstanceHead(p: { loc: string; compact?: boolean }) {
   const type = () => instanceType(p.loc);
   const ownerId = () => ownerIdOf(p.loc);
@@ -262,6 +277,12 @@ function InstanceHead(p: { loc: string; compact?: boolean }) {
         </div>
         <div class="meta">
           <span class={`badge ${type()[1]}`}>{type()[0]}</span>
+          <Show when={isAgeGated(p.loc)}>
+            <span class="badge age-gate" title="年齢確認済み（18 歳以上）の人だけが入れます">
+              18+
+            </span>
+          </Show>
+          <Show when={inst()?.closedAt}>{at => <Closing at={at()} />}</Show>
           <span
             class="inst-name"
             title={`インスタンス #${instanceNumberOf(p.loc)}${inst()?.name ? ` ${inst()!.name}` : ''}`}
@@ -270,6 +291,13 @@ function InstanceHead(p: { loc: string; compact?: boolean }) {
             <Show when={inst()?.name}>{name => <b>{name()}</b>}</Show>
           </span>
           <Show when={inst()}>{i => <Capacity n={i().userCount} cap={world()?.capacity} stale={i().stale} />}</Show>
+          <Show when={inst()?.queue}>
+            {n => (
+              <span class="queue" title={`待機列 ${n()} 人`}>
+                待<b>{n()}</b>
+              </span>
+            )}
+          </Show>
           <Show when={ownerId() ? ownerOf(ownerId()!) : undefined}>
             {o => (
               <span

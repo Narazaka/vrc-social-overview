@@ -287,6 +287,15 @@ h2 {
 .group-members {
   --c: #7a48d0;
 }
+.badge.age-gate {
+  --c: #e0608a;
+}
+.badge.closing {
+  --c: #e53935;
+}
+.queue {
+  color: light-dark(#d9480f, #ffa94d);
+}
 .cap {
   display: inline-flex;
   flex-direction: column;
