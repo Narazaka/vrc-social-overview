@@ -3,6 +3,8 @@ import { AuthError, fetchAuthToken } from './vrchat';
 // VRChat の Pipeline（WebSocket）。フレンドのオンライン・移動・ステータス変更などが届く
 const PIPELINE_URL = 'wss://pipeline.vrchat.cloud/';
 const MAX_RETRY_DELAY = 60 * 1000;
+// これより長く繋がっていたら、正常に繋がっていたとみなす
+const STABLE_CONNECTION = 60 * 1000;
 
 export type PipelineHandlers = {
   // content は JSON 文字列で届くので解いてから渡す
@@ -33,8 +35,9 @@ export function connectPipeline(h: PipelineHandlers) {
       return e instanceof AuthError ? undefined : retry();
     }
     ws = new WebSocket(`${PIPELINE_URL}?authToken=${encodeURIComponent(token)}`);
+    let openedAt: number | undefined;
     ws.onopen = () => {
-      failures = 0;
+      openedAt = Date.now();
       h.onStatus(true);
       if (connectedOnce) h.onReconnect();
       connectedOnce = true;
@@ -49,7 +52,12 @@ export function connectPipeline(h: PipelineHandlers) {
       }
       h.onEvent(m.type, m.content);
     };
-    ws.onclose = retry;
+    ws.onclose = () => {
+      // 繋がった直後に切れるのが続くと、そのたびに一覧を取り直すことになる。
+      // 繋がっただけでは待ち時間を戻さず、しばらく繋がっていたときだけ戻す
+      if (openedAt !== undefined && Date.now() - openedAt >= STABLE_CONNECTION) failures = 0;
+      retry();
+    };
   }
   connect();
   return () => {
