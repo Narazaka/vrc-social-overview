@@ -1,4 +1,4 @@
-import { createEffect, createMemo, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { createEffect, createMemo, For, on, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { img, inPrivate, inWorld, outsideGame, ownerIdOf, type Friend } from '@/lib/vrchat';
 import { FriendCard, Img, InstanceCard, Member } from './cards';
 import { LogTab } from './log';
@@ -249,10 +249,16 @@ const GROUP_REOPEN_REFRESH = 60 * 1000;
 const GROUP_AUTO_REFRESH = 5 * 60 * 1000;
 
 function GroupsTab() {
-  // ログイン直後に開いていた場合は自分の情報が取れてから取る
-  createEffect(() => {
-    if (state.me) void loadGroupInstances(GROUP_REOPEN_REFRESH);
-  });
+  // ログイン直後に開いていた場合は自分の情報が取れてから取る。取得中かどうかなどの変化でも動くと、
+  // 失敗するたびにすぐ取り直し続けてしまうので、自分の情報だけを見る
+  createEffect(
+    on(
+      () => state.me,
+      me => {
+        if (me) void loadGroupInstances(GROUP_REOPEN_REFRESH);
+      },
+    ),
+  );
   const timer = setInterval(() => {
     if (!document.hidden) void loadGroupInstances(GROUP_AUTO_REFRESH);
   }, 60 * 1000);
@@ -268,12 +274,19 @@ function GroupsTab() {
           {state.groupInstancesLoading ? '更新中…' : '更新'}
         </button>
         <groupSort.Control />
-        <Show when={state.groupInstancesAt}>
-          {at => (
-            <span class="updated">
-              最終更新 {new Date(at()).toLocaleTimeString()}（開いている間は 5 分ごとに自動更新）
-            </span>
-          )}
+        <Show
+          when={state.groupInstancesError}
+          fallback={
+            <Show when={state.groupInstancesAt}>
+              {at => (
+                <span class="updated">
+                  最終更新 {new Date(at()).toLocaleTimeString()}（開いている間は 5 分ごとに自動更新）
+                </span>
+              )}
+            </Show>
+          }
+        >
+          {error => <span class="updated failed">取得に失敗しました: {error()}（1 分ごとに取り直します）</span>}
         </Show>
       </div>
       <GroupList />
@@ -295,7 +308,10 @@ function GroupList() {
     ),
   );
   return (
-    <Show when={state.groupInstances} fallback={<p class="empty">読み込み中…</p>}>
+    <Show
+      when={state.groupInstances}
+      fallback={<p class="empty">{state.groupInstancesError ? 'まだ取得できていません' : '読み込み中…'}</p>}
+    >
       <Show when={groups().length} fallback={<p class="empty">加入しているグループのインスタンスはありません</p>}>
         <For each={groups()}>
           {groupId => (

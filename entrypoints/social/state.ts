@@ -80,6 +80,8 @@ export const [state, setState] = createStore({
   // グループのインスタンスを最後に取った時刻と、取得中かどうか
   groupInstancesAt: 0,
   groupInstancesLoading: false,
+  // 最後の取得に失敗していればその理由。次に取得できたら消える
+  groupInstancesError: undefined as string | undefined,
 });
 
 // 詳細パネルで表示中のユーザー（usr_）またはワールド（wrld_）
@@ -461,8 +463,9 @@ export async function loadGroupInstances(minAge: number) {
       'groupInstances',
       list.map(i => i.location),
     );
+    setState('groupInstancesError', undefined);
   } catch (e) {
-    setState({ groupInstancesAt: 0, groupInstances: state.groupInstances ?? [], error: (e as Error).message });
+    setState({ groupInstancesAt: 0, groupInstancesError: (e as Error).message });
   } finally {
     setState('groupInstancesLoading', false);
   }

@@ -158,6 +158,9 @@ nav > button[aria-pressed='true'] {
   margin-left: auto;
   font-size: 11px;
 }
+.modes .updated.failed {
+  color: #e53935;
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
