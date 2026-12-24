@@ -156,15 +156,31 @@ function markSeen(loc: string): boolean {
   return !known;
 }
 
+function setOpened(loc: string, opened: boolean) {
+  const seen = seenCache.any(loc);
+  if (!seen || seen.opened === opened) return;
+  seenCache.set(loc, { ...seen, opened });
+  setState('seen', loc, 'opened', opened);
+}
+
 // フレンドが入ったことで初めて見つけて、まだ人数を確かめていないインスタンス
 const justFound = new Set<string>();
-// 初めて人数が分かったとき、入ったフレンドのほかに誰もいなければ、立った直後に見つけたとみなす
+// 立てた本人が入った直後なのに、フレンド以外がこれより多ければ、前に立てたところへ戻ってきただけとみなす
+const CROWD = 5;
+
+// 初めて見つけたインスタンスが、立った直後のものかを決める。
+// Friends+ などは立てた人の ID が付いているので、本人が入ったのなら立てた直後（人数を取らなくても分かる）
+function checkOwnerJoined(loc: string, userId: string) {
+  justFound.add(loc);
+  if (ownerIdOf(loc) === userId) setOpened(loc, true);
+}
+// それ以外は、初めて人数が分かったときに、入ったフレンドのほかに誰もいなければ立った直後とみなす
 function checkOpened(loc: string, userCount: number) {
-  if (!justFound.delete(loc) || userCount > (byLoc().get(loc)?.length ?? 0)) return;
-  const seen = seenCache.any(loc);
-  if (!seen) return;
-  seenCache.set(loc, { ...seen, opened: true });
-  setState('seen', loc, 'opened', true);
+  if (!justFound.delete(loc)) return;
+  const others = userCount - (byLoc().get(loc)?.length ?? 0);
+  if (others <= 0) setOpened(loc, true);
+  // 時間が経ってから取った人数は、立ってから増えた分かもしれないので当てにしない
+  else if (others > CROWD && Date.now() - (seenCache.any(loc)?.at ?? 0) < MINUTE) setOpened(loc, false);
 }
 
 // 取得中のインスタンス。取得中に顔ぶれが変わっても重ねて取らない
@@ -421,7 +437,7 @@ function patchFriend(id: string, patch: Partial<Friend>, image?: string) {
   if (oldLoc?.startsWith('wrld_')) syncLoc(oldLoc);
   if (!patch.location.startsWith('wrld_')) return;
   const found = markSeen(patch.location);
-  if (found) justFound.add(patch.location);
+  if (found) checkOwnerJoined(patch.location, id);
   syncLoc(patch.location, found);
 }
 

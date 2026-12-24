@@ -39,6 +39,36 @@ test('フレンドが入ったときにほかに誰もいなければ、立っ�
   await expect(age(app, 'b')).not.toHaveClass(/recent/);
 });
 
+test('立てた本人が入ったのなら、隠れていた間に人が増えていても、立った直後に見つけたものとする', async ({ open }) => {
+  const mine = 'wrld_m:1m~hidden(usr_A)~region(jp)';
+  const theirs = 'wrld_t:1t~hidden(usr_other)~region(jp)';
+  const server = { friends: [friend('A', at('a')), friend('B', at('b'))], counts: {} as Record<string, number> };
+  const app = await open(server);
+  await app.setHidden(true);
+  app.move('A', mine);
+  app.move('B', theirs);
+  server.friends = [friend('A', mine), friend('B', theirs)];
+  await app.advance(10);
+  server.counts = { [mine]: 20, [theirs]: 20 };
+  await app.setHidden(false);
+  await expect(age(app, 'm')).toHaveText(/^⏱(9|10|11)分$/);
+  // ほかの人が立てたところへ入ったのなら、いつ立ったかは分からない
+  await expect(age(app, 't')).toHaveText(/^⏱(9|10|11)分\+$/);
+});
+
+test('立てた本人が、もう人の集まっているところへ戻ってきただけなら区別しない', async ({ open }) => {
+  const [few, crowded] = ['wrld_f:1f~friends(usr_A)~region(jp)', 'wrld_g:1g~friends(usr_B)~region(jp)'];
+  const app = await open({
+    friends: [friend('A', at('a')), friend('B', at('a'))],
+    counts: { [few]: 3, [crowded]: 20 },
+  });
+  app.move('A', few);
+  app.move('B', crowded);
+  await app.settle();
+  await expect(age(app, 'f')).toHaveText('⏱0分');
+  await expect(age(app, 'g')).toHaveText('⏱0分+');
+});
+
 test('開き直しても、見つけた時刻と区別を引き継ぐ', async ({ open }) => {
   const server = { friends: [friend('A', at('a')), friend('B', at('b'))] };
   const app = await open(server);
