@@ -314,6 +314,7 @@ function syncOwner(loc: string) {
 
 // インスタンスの人数・ワールド・オーナーは、画面に見えている（近い）ものだけ取る。
 // 見えていない間は保存値からの推定だけ出しておき、見えたときに取る。ページが隠れている間も取らない
+// （例外として、フレンドが入って初めて見つけたインスタンスの人数だけは、見えていなくても一度取る）
 const shownCount = new Map<string, number>();
 const pendingLocs = new Set<string>();
 // 人数で並べているときは、画面の外のインスタンスも取る（見えている分だけだと並びが正しくならない）
@@ -336,7 +337,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) for (const loc of pendingLocs) if (isShown(loc)) syncLoc(loc);
 });
 
-// found: フレンドが入って初めて見つけた。立った直後かを確かめるため、画面の外でも一度だけ取る
+// found: フレンドが入って初めて見つけた。立った直後かは入ったときの人数でしか分からないので、見えていなくても人数だけ取る
 function syncLoc(loc: string, found = false) {
   const members = byLoc().get(loc);
   if (!members) {
@@ -344,9 +345,10 @@ function syncLoc(loc: string, found = false) {
     justFound.delete(loc);
     return;
   }
-  if (!isShown(loc) && !(found && !document.hidden)) {
-    applyCachedCount(loc, members, memberKey(members));
+  if (!isShown(loc)) {
     pendingLocs.add(loc);
+    if (found) syncInstance(loc, members);
+    else applyCachedCount(loc, members, memberKey(members));
     return;
   }
   pendingLocs.delete(loc);

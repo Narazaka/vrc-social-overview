@@ -42,7 +42,8 @@ test('フレンドが入ったときにほかに誰もいなければ、立っ�
 test('立てた本人が入ったのなら、隠れていた間に人が増えていても、立った直後に見つけたものとする', async ({ open }) => {
   const mine = 'wrld_m:1m~hidden(usr_A)~region(jp)';
   const theirs = 'wrld_t:1t~hidden(usr_other)~region(jp)';
-  const server = { friends: [friend('A', at('a')), friend('B', at('b'))], counts: {} as Record<string, number> };
+  // 本人のすぐ後に、フレンド以外も入ってきている
+  const server = { friends: [friend('A', at('a')), friend('B', at('b'))], counts: { [mine]: 3, [theirs]: 3 } };
   const app = await open(server);
   await app.setHidden(true);
   app.move('A', mine);
@@ -94,6 +95,27 @@ test('隠れている間もフレンドがいれば記録を続け、見なく�
   app.move('B', at('b'), 'friend-online');
   await app.settle();
   await expect(age(app, 'b')).toHaveText('⏱0分');
+});
+
+test('隠れている間も、初めて見つけたインスタンスの人数だけは一度取り、立った直後かを確かめる', async ({ open }) => {
+  const server = { friends: [friend('A', at('a')), friend('B', at('a'))], counts: {} as Record<string, number> };
+  const app = await open(server);
+  await app.setHidden(true);
+  app.requests = [];
+  app.move('A', at('n'));
+  await app.settle();
+  // 後から入った人や、もう知っている場所への移動では取らない
+  app.move('B', at('n'));
+  app.move('A', at('a'));
+  app.move('A', at('n'));
+  await app.advance(10);
+  expect(app.requests.map(decodeURIComponent)).toEqual([`/instances/${at('n')}`]);
+
+  server.friends = [friend('A', at('n')), friend('B', at('n'))];
+  server.counts = { [at('n')]: 20 };
+  await app.setHidden(false);
+  await expect(card(app, 'n').locator('.cap')).toHaveText('20/40');
+  await expect(age(app, 'n')).toHaveText(/^⏱(9|10|11)分$/);
 });
 
 test('初めて見つけたインスタンスは、画面の外でも一度だけ人数を確かめる', async ({ open }) => {
