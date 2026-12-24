@@ -3,10 +3,17 @@ name: Release
 # 新しい版を出すには、package.json の version を上げて master に入れてから、次のどちらかを行う
 # - GitHub の Actions の画面で、master を選んで「Run workflow」を押す（タグはこのワークフローが作る）
 # - v0.0.0 の形のタグを push する
+# 片方のストアへの提出だけ失敗したら、「Run workflow」の resubmit でそのストアを選ぶと、公開済みの zip を出し直す
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      resubmit:
+        description: 今の版を片方のストアにだけ出し直す（新しい版を出すときは none のまま）
+        type: choice
+        options: [none, chrome, firefox]
+        default: none
 
 permissions:
   contents: write
@@ -14,6 +21,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      # 出し直すストア（chrome / firefox）。新しい版を出すときは空
+      RESUBMIT: ${{ inputs.resubmit != 'none' && inputs.resubmit || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -31,12 +41,16 @@ jobs:
             # タグと package.json の version がずれたまま出さない
             [ "$tag" = "$GITHUB_REF_NAME" ] || fail "タグ $GITHUB_REF_NAME と package.json の版 $tag が違います"
           else
-            # master 以外の内容や、もう出した版を出さない
             [ "$GITHUB_REF" = refs/heads/master ] || fail "master で実行してください"
             existing="$(git ls-remote origin "refs/tags/$tag")"
-            [ -z "$existing" ] || fail "$tag はもうあります。package.json の version を上げてください"
-            # タグはまだ無いので、リリースの作成時にこのコミットに付ける
-            echo "TARGET=$GITHUB_SHA" >> "$GITHUB_ENV"
+            if [ -n "$RESUBMIT" ]; then
+              [ -n "$existing" ] || fail "$tag はまだ出していないので、出し直せません"
+            else
+              # もう出した版を出さない
+              [ -z "$existing" ] || fail "$tag はもうあります。package.json の version を上げるか、出し直すなら resubmit でストアを選んでください"
+              # タグはまだ無いので、リリースの作成時にこのコミットに付ける
+              echo "TARGET=$GITHUB_SHA" >> "$GITHUB_ENV"
+            fi
           fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
 
@@ -44,19 +58,34 @@ jobs:
       - run: pnpm check
       - run: pnpm lint
       - run: pnpm zip
+        if: ${{ !env.RESUBMIT }}
       - run: pnpm zip:firefox
+        if: ${{ !env.RESUBMIT }}
 
       - run: gh release create "$TAG" ${TARGET:+--target "$TARGET"} --generate-notes .output/*.zip
+        if: ${{ !env.RESUBMIT }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # 出し直すときは作り直さず、公開済みのものと同じ zip を使う
+      - run: gh release download "$TAG" --dir .output
+        if: ${{ env.RESUBMIT }}
         env:
           GH_TOKEN: ${{ github.token }}
 
       # Chrome ウェブストアと Firefox のアドオンストアへ新しい版をアップロードして審査に出す（審査に通れば公開される）。
       # Firefox は審査でソースから再ビルドするので、ソースの zip も渡す
-      - run: >-
-          pnpm wxt submit
-          --chrome-zip .output/*-chrome.zip
-          --firefox-zip .output/*-firefox.zip
-          --firefox-sources-zip .output/*-sources.zip
+      - name: ストアの審査に出す
+        run: |
+          args=()
+          # zip を渡したストアにだけ提出される
+          if [ "$RESUBMIT" != firefox ]; then
+            args+=(--chrome-zip .output/*-chrome.zip)
+          fi
+          if [ "$RESUBMIT" != chrome ]; then
+            args+=(--firefox-zip .output/*-firefox.zip --firefox-sources-zip .output/*-sources.zip)
+          fi
+          pnpm wxt submit "${args[@]}"
         env:
           FIREFOX_CHANNEL: listed
           FIREFOX_EXTENSION_ID: ${{ secrets.FIREFOX_EXTENSION_ID }}
