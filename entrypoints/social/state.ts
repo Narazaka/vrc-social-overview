@@ -34,6 +34,12 @@ const worldCache = ttlStore<World>('worlds', 2000);
 // 顔ぶれが変わっていたら人数も変わっているはずなので TTL 内でも取り直す
 const INSTANCE_TTL = MINUTE;
 const instanceCache = ttlStore<InstanceDetail & { members: string }>('instances', 500);
+// インスタンスを見つけた時刻。立った時刻は API から分からないので、代わりにこれを出す。
+// opened: 立った直後に見つけた。そうでなければ、見つける前から立っていたかもしれない。last: 最後にあるのを確かめた時刻
+export type Seen = { at: number; opened: boolean };
+const seenCache = ttlStore<Seen & { last: number }>('instancesSeen', 500);
+// これより長く確かめていなければ、同じ ID で立て直されたかもしれないので、見つけた時刻を数え直す
+const SEEN_GAP = 60 * MINUTE;
 // オーナーの名前・アイコンは変わることがまれ
 const OWNER_TTL = DAY;
 const ownerCache = ttlStore<Owner>('owners', 2000);
@@ -73,6 +79,7 @@ export const [state, setState] = createStore({
   favGroups: [] as FavoriteGroup[],
   // location / ユーザー・グループ ID ごとに、取得でき次第埋まる
   instances: {} as Record<string, InstanceState | { error: string }>,
+  seen: {} as Record<string, Seen>,
   owners: {} as Record<string, Owner>,
   // インスタンス・オーナー・ワールドの取得の進み具合（画面上の簡易表示用）
   progress: { done: 0, total: 0 },
@@ -92,6 +99,15 @@ export const [state, setState] = createStore({
   // 最後の取得に失敗していればその理由。次に取得できたら消える
   groupInstancesError: undefined as string | undefined,
 });
+
+// 経過時間の表示用の現在時刻。1 分ごとに進む
+const [now, setNow] = createSignal(Date.now());
+export { now };
+const tick = () => {
+  if (!document.hidden) setNow(Date.now());
+};
+setInterval(tick, MINUTE);
+document.addEventListener('visibilitychange', tick);
 
 // 詳細パネルで表示中のユーザー（usr_）またはワールド（wrld_）
 export const [drawerId, setDrawerId] = createSignal<string>();
@@ -129,6 +145,28 @@ const memberKey = (fs: Friend[]) =>
 const setInstance = (loc: string, { userCount, name, queue, closedAt }: InstanceDetail, stale: boolean) =>
   setState('instances', loc, { userCount, name, queue, closedAt, stale, error: undefined });
 
+// インスタンスがあるのを確かめたことを記録する。初めて見つけたものなら true を返す
+function markSeen(loc: string): boolean {
+  const last = Date.now();
+  const old = seenCache.any(loc);
+  const known = old && last - old.last < SEEN_GAP;
+  const { at, opened } = known ? old : { at: last, opened: false };
+  seenCache.set(loc, { at, opened, last });
+  setState('seen', loc, { at, opened });
+  return !known;
+}
+
+// フレンドが入ったことで初めて見つけて、まだ人数を確かめていないインスタンス
+const justFound = new Set<string>();
+// 初めて人数が分かったとき、入ったフレンドのほかに誰もいなければ、立った直後に見つけたとみなす
+function checkOpened(loc: string, userCount: number) {
+  if (!justFound.delete(loc) || userCount > (byLoc().get(loc)?.length ?? 0)) return;
+  const seen = seenCache.any(loc);
+  if (!seen) return;
+  seenCache.set(loc, { ...seen, opened: true });
+  setState('seen', loc, 'opened', true);
+}
+
 // 取得中のインスタンス。取得中に顔ぶれが変わっても重ねて取らない
 const inFlight = new Set<string>();
 
@@ -141,6 +179,7 @@ function refreshInstance(loc: string, members: string) {
     i => {
       const detail = pickInstance(i);
       setInstance(loc, detail, false);
+      checkOpened(loc, detail.userCount);
       instanceCache.set(loc, { ...detail, members });
       setWorld(worldIdOf(loc), i.world);
     },
@@ -159,6 +198,12 @@ let allFriendIds = new Set<string>();
 let myGroupIds = new Set<string>();
 export const isMyGroup = (id: string) => myGroupIds.has(id);
 
+// 閉じていて、新しく入れないか
+export const isClosed = (loc: string) => {
+  const at = instanceOf(loc)?.closedAt;
+  return at !== undefined && at <= now();
+};
+
 // 今すぐ入れそうか。人数などがまだ分からない間は、入れるものとして扱う
 export function joinable(loc: string): boolean {
   const kind = instanceType(loc)[1];
@@ -169,8 +214,7 @@ export function joinable(loc: string): boolean {
   if (!i) return true;
   const capacity = worldOf(loc)?.capacity;
   const full = !!capacity && i.userCount >= capacity;
-  const closed = i.closedAt !== undefined && i.closedAt <= Date.now();
-  return !full && !i.queue && !closed;
+  return !full && !i.queue && !isClosed(loc);
 }
 
 // kind: オーナーとの関係。friend はオンラインなら friend に本人の情報が入る
@@ -276,13 +320,15 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) for (const loc of pendingLocs) if (isShown(loc)) syncLoc(loc);
 });
 
-function syncLoc(loc: string) {
+// found: フレンドが入って初めて見つけた。立った直後かを確かめるため、画面の外でも一度だけ取る
+function syncLoc(loc: string, found = false) {
   const members = byLoc().get(loc);
   if (!members) {
     pendingLocs.delete(loc);
+    justFound.delete(loc);
     return;
   }
-  if (!isShown(loc)) {
+  if (!isShown(loc) && !(found && !document.hidden)) {
     applyCachedCount(loc, members, memberKey(members));
     pendingLocs.add(loc);
     return;
@@ -296,8 +342,15 @@ function syncLoc(loc: string) {
 function applyFriends(friends: Friend[]) {
   // 同じ人のカードを作り直さないよう、ID で突き合わせて差分だけ反映する
   setState('friends', reconcile(friends, { key: 'id' }));
-  for (const loc of byLoc().keys()) syncLoc(loc);
+  for (const loc of byLoc().keys()) {
+    markSeen(loc);
+    syncLoc(loc);
+  }
 }
+// フレンドがいる間はインスタンスが続いているので、取り直さない間（ページが隠れている間など）も記録を続ける
+setInterval(() => {
+  for (const loc of byLoc().keys()) markSeen(loc);
+}, SEEN_GAP / 6);
 
 // 最後に一覧を取り始めた時刻と、各フレンドが Pipeline で最後に変わった時刻
 let syncedAt = 0;
@@ -365,7 +418,11 @@ function patchFriend(id: string, patch: Partial<Friend>, image?: string) {
   if (patch.location === undefined || patch.location === oldLoc) return;
   setState('movedAt', id, Date.now());
   // 抜けた先と入った先のインスタンスは人数が変わっている
-  for (const loc of [oldLoc, patch.location]) if (loc?.startsWith('wrld_')) syncLoc(loc);
+  if (oldLoc?.startsWith('wrld_')) syncLoc(oldLoc);
+  if (!patch.location.startsWith('wrld_')) return;
+  const found = markSeen(patch.location);
+  if (found) justFound.add(patch.location);
+  syncLoc(patch.location, found);
 }
 
 // オフラインになったフレンドのアバター画像。またオンラインになったときに取り直さずに済むよう覚えておく
@@ -478,6 +535,8 @@ export async function loadGroupInstances(minAge: number) {
       setWorld(i.worldId, i.world);
       const detail = pickInstance(i);
       setInstance(i.location, detail, false);
+      markSeen(i.location);
+      checkOpened(i.location, detail.userCount);
       // フレンドがいるインスタンスは、人数を取ったばかりとして記録し、すぐに取り直さないようにする
       const members = byLoc().get(i.location);
       if (members) instanceCache.set(i.location, { ...detail, members: memberKey(members) });

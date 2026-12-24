@@ -18,7 +18,20 @@ import {
   isAgeGated,
 } from '@/lib/vrchat';
 import { canAnimate, Reorder } from './motion';
-import { byLoc, favClass, instanceOf, openDrawer, ownerOf, requestAvatar, setShown, state, worldOf } from './state';
+import {
+  byLoc,
+  favClass,
+  instanceOf,
+  isClosed,
+  now,
+  openDrawer,
+  ownerOf,
+  requestAvatar,
+  setShown,
+  state,
+  worldOf,
+  type Seen,
+} from './state';
 
 const OWNER_KIND_LABEL = {
   friend: 'オーナー（フレンド）',
@@ -206,16 +219,34 @@ function Capacity(p: { n: number; cap: number | undefined; stale?: boolean }) {
   );
 }
 
-// 閉じたインスタンスか、閉じる時刻が決まっているもの
-function Closing(p: { at: number }) {
-  const closed = () => p.at <= Date.now();
-  const time = () => new Date(p.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+const MINUTE = 60 * 1000;
+// 1 時間までは分、その先は半時間刻み、2 日からは日
+function formatElapsed(ms: number) {
+  const minutes = Math.max(Math.floor(ms / MINUTE), 0);
+  if (minutes < 60) return `${minutes}分`;
+  const hours = Math.floor(minutes / 30) / 2;
+  return hours < 48 ? `${hours}時間` : `${Math.floor(hours / 24)}日`;
+}
+// 立ったばかりとして目立たせる時間
+const RECENT = 30 * MINUTE;
+
+// インスタンスを見つけてからの時間。立った直後に見つけたものはそのまま立ってからの時間になる。
+// 前から立っていたかもしれないものは、少なくともその時間という意味で + を付けて控えめに出す
+function Age(p: { seen: Seen }) {
+  const elapsed = () => now() - p.seen.at;
+  const at = () => new Date(p.seen.at).toLocaleString('ja-JP');
   return (
     <span
-      class="badge closing"
-      title={`${new Date(p.at).toLocaleString('ja-JP')} ${closed() ? 'に閉じました（新しく入れません）' : 'に閉じる予定です'}`}
+      class="age"
+      classList={{ opened: p.seen.opened, recent: p.seen.opened && elapsed() < RECENT }}
+      title={
+        p.seen.opened
+          ? `${at()} ごろに立ちました（立った直後に見つけました）`
+          : `${at()} に見つけました（それより前から立っていたかもしれません）`
+      }
     >
-      {closed() ? '閉' : `〜${time()}`}
+      ⏱{formatElapsed(elapsed())}
+      {p.seen.opened ? '' : '+'}
     </span>
   );
 }
@@ -282,7 +313,11 @@ function InstanceHead(p: { loc: string; compact?: boolean }) {
               18+
             </span>
           </Show>
-          <Show when={inst()?.closedAt}>{at => <Closing at={at()} />}</Show>
+          <Show when={isClosed(p.loc)}>
+            <span class="badge closed" title="閉じたインスタンスです（新しく入れません）">
+              閉
+            </span>
+          </Show>
           <span
             class="inst-name"
             title={`インスタンス #${instanceNumberOf(p.loc)}${inst()?.name ? ` ${inst()!.name}` : ''}`}
@@ -298,6 +333,7 @@ function InstanceHead(p: { loc: string; compact?: boolean }) {
               </span>
             )}
           </Show>
+          <Show when={state.seen[p.loc]}>{seen => <Age seen={seen()} />}</Show>
           <Show when={ownerId() ? ownerOf(ownerId()!) : undefined}>
             {o => (
               <span

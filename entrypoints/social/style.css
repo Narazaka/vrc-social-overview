@@ -290,11 +290,22 @@ h2 {
 .badge.age-gate {
   --c: #e0608a;
 }
-.badge.closing {
+.badge.closed {
   --c: #e53935;
 }
 .queue {
   color: light-dark(#d9480f, #ffa94d);
+}
+.age {
+  opacity: 0.7;
+}
+.age.opened {
+  opacity: 1;
+  color: var(--text);
+}
+.age.recent {
+  font-weight: bold;
+  color: light-dark(#2b8a3e, #66bb6a);
 }
 .cap {
   display: inline-flex;
