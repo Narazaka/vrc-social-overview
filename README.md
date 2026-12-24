@@ -48,7 +48,9 @@ pnpm build:firefox   # Firefox 用 → .output/firefox-mv3/
 
 出力は審査で読めるよう minify していません。
 
-開発時は `pnpm check`（型チェック）、`pnpm lint`、`pnpm format` を使います。
+開発時は `pnpm check`（型チェック）、`pnpm lint`、`pnpm format`、`pnpm test` を使います。
+
+`pnpm test` は、ビルドした拡張を Chromium に読み込み、VRChat の API を模して動かすテストです（VRChat には接続しません）。初回だけ `pnpm playwright install --no-shell chromium` でブラウザを入れておきます。リリースのワークフローでも実行し、失敗したらストアには出しません。
 
 ## ライセンス
 

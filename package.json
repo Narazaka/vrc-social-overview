@@ -14,6 +14,7 @@
     "zip:firefox": "wxt zip -b firefox",
     "check": "tsc --noEmit",
     "lint": "oxlint",
+    "test": "wxt build && playwright test",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "postinstall": "wxt prepare"
@@ -24,6 +25,7 @@
     "solid-js": "^1.9.15"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@wxt-dev/module-solid": "^1.1.4",
     "eslint-plugin-solid": "^0.18.0",
     "oxfmt": "^0.70.0",

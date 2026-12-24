@@ -57,6 +57,13 @@ jobs:
       - run: pnpm format:check
       - run: pnpm check
       - run: pnpm lint
+
+      # 出し直すときは公開済みの zip を使うので、試すものが無い
+      - run: pnpm playwright install --with-deps --no-shell chromium
+        if: ${{ !env.RESUBMIT }}
+      - run: pnpm test
+        if: ${{ !env.RESUBMIT }}
+
       - run: pnpm zip
         if: ${{ !env.RESUBMIT }}
       - run: pnpm zip:firefox
