@@ -222,7 +222,7 @@ function InstanceHead(p: { loc: string; compact?: boolean }) {
   });
   const title = () => {
     const i = state.instances[p.loc];
-    return i && 'error' in i ? `取得失敗 (${i.error})` : (world()?.name ?? '読み込み中…');
+    return i && i.error !== undefined ? `取得失敗 (${i.error})` : (world()?.name ?? '読み込み中…');
   };
   // サムネイルはゲームで開き、それ以外の部分はワールドの詳細を開く（作者・オーナーはそれぞれのプロフィール）
   return (

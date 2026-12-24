@@ -53,7 +53,7 @@ export type LogEntry = { at: number; type: string; userId: string; name: string;
 const MAX_LOG = 500;
 
 // stale: 人数が未確定（前回の値や推定値を出していて、取り直し中または取り直し待ち）
-export type InstanceState = { userCount: number; stale?: boolean; name?: string };
+export type InstanceState = { userCount: number; stale?: boolean; name?: string; error?: undefined };
 
 export const [state, setState] = createStore({
   me: undefined as string | undefined,
@@ -91,7 +91,7 @@ export const friendsById = createRoot(() => createMemo(() => new Map(state.frien
 
 export const instanceOf = (loc: string) => {
   const i = state.instances[loc];
-  return i && !('error' in i) ? i : undefined;
+  return i && i.error === undefined ? i : undefined;
 };
 
 // 定員は通常ワールドで決まるので、インスタンスではなくワールドの値を使う
@@ -114,19 +114,21 @@ const memberKey = (fs: Friend[]) =>
     .sort()
     .join(',');
 
+// ストアの setState はオブジェクトをマージするので、前に失敗したときの error を明示して消す
+const setInstance = (loc: string, i: InstanceState) => setState('instances', loc, { ...i, error: undefined });
+
 // 取得中のインスタンス。取得中に顔ぶれが変わっても重ねて取らない
 const inFlight = new Set<string>();
 
 // 人数を取り直す（インスタンスの応答に含まれるワールド情報も更新する）。取り直すまでは前回の値を古い値として出す
 function refreshInstance(loc: string, members: string) {
   const old = instanceCache.any(loc);
-  if (old) setState('instances', loc, { userCount: old.userCount, stale: true });
+  if (old) setInstance(loc, { userCount: old.userCount, stale: true });
   inFlight.add(loc);
   track(fetchInstance(loc).finally(() => inFlight.delete(loc))).then(
     i => {
-      // ストアの setState はオブジェクトをマージするので stale を明示して消す
       const name = i.displayName || undefined;
-      setState('instances', loc, { userCount: i.userCount, stale: false, name });
+      setInstance(loc, { userCount: i.userCount, stale: false, name });
       instanceCache.set(loc, { userCount: i.userCount, members, name });
       setWorld(worldIdOf(loc), i.world);
     },
@@ -166,14 +168,14 @@ const refreshScheduled = new Set<string>();
 function applyCachedCount(loc: string, members: Friend[], key: string): boolean {
   const cached = instanceCache.fresh(loc, INSTANCE_TTL);
   if (cached?.members === key) {
-    setState('instances', loc, { userCount: cached.userCount, stale: false, name: cached.name });
+    setInstance(loc, { userCount: cached.userCount, stale: false, name: cached.name });
     return true;
   }
   const old = instanceCache.any(loc);
   // 顔ぶれ（members）を保存するようになる前の記録が残っていることがあるので、無ければ推定しない
   if (typeof old?.members === 'string') {
     const estimate = old.userCount + members.length - old.members.split(',').length;
-    setState('instances', loc, { userCount: Math.max(estimate, members.length), stale: true, name: old.name });
+    setInstance(loc, { userCount: Math.max(estimate, members.length), stale: true, name: old.name });
   }
   return false;
 }
@@ -264,11 +266,41 @@ function syncLoc(loc: string) {
   syncOwner(loc);
 }
 
-// フレンド一覧を取り直して、各インスタンスの人数・オーナー・ワールドを埋める
-async function syncFriends(friends?: Friend[]) {
+// フレンド一覧を反映して、各インスタンスの人数・オーナー・ワールドを埋める
+function applyFriends(friends: Friend[]) {
   // 同じ人のカードを作り直さないよう、ID で突き合わせて差分だけ反映する
-  setState('friends', reconcile(friends ?? (await fetchFriends()), { key: 'id' }));
+  setState('friends', reconcile(friends, { key: 'id' }));
   for (const loc of byLoc().keys()) syncLoc(loc);
+}
+
+// 最後に一覧を取り始めた時刻と、それ以降に Pipeline で変わった人
+let syncedAt = 0;
+const changedSinceSync = new Set<string>();
+
+// フレンド一覧を取り直す。取っている間にイベントが届いた人は、一覧のほうが古いことがあるので今の状態を優先する
+async function syncFriends() {
+  const startedAt = (syncedAt = Date.now());
+  changedSinceSync.clear();
+  const fetched = await fetchFriends();
+  // 取っている間に次の取得が始まっていたら、新しいほうに任せる
+  if (startedAt !== syncedAt) return;
+  const current = friendsById();
+  const ids = new Set(fetched.map(f => f.id));
+  // 取っている間に誰かが抜けると、ページの境目がずれて残っている人が漏れうるので、今回は一覧に無い人も消さない
+  const someoneLeft = [...changedSinceSync].some(id => !current.has(id));
+  applyFriends([
+    ...fetched.flatMap(f => (changedSinceSync.has(f.id) ? (current.get(f.id) ?? []) : f)),
+    ...state.friends.filter(f => !ids.has(f.id) && (someoneLeft || changedSinceSync.has(f.id))),
+  ]);
+}
+
+// Pipeline のイベントは届かないことがあり、顔ぶれが変わらないインスタンスの人数も取り直さないので、
+// 長く開いているとずれていく。定期的に全体を取り直して直す（ページが隠れている間は取らず、次に見えたときに取る）
+const FULL_SYNC_INTERVAL = 5 * MINUTE;
+function syncIfDue() {
+  if (document.hidden || state.loginRequired || Date.now() - syncedAt < FULL_SYNC_INTERVAL) return;
+  // 失敗しても今の表示を保ち、次の回でまた試す
+  syncFriends().catch(() => {});
 }
 
 // Pipeline の user に入っている、表示に使う項目。currentAvatarImageUrl は無いが、iconUrl に同じ画像が入っている
@@ -336,6 +368,7 @@ function removeFriend(id: string) {
 function onEvent(type: string, c: any) {
   const id: string | undefined = c?.userId ?? c?.userid;
   if (!id) return;
+  changedSinceSync.add(id);
   logEvent(type, id, c);
   switch (type) {
     case 'friend-online':
@@ -415,7 +448,7 @@ export async function loadGroupInstances(minAge: number) {
     for (const i of list) {
       setWorld(i.worldId, i.world);
       const name = i.displayName || undefined;
-      setState('instances', i.location, { userCount: i.userCount, stale: false, name });
+      setInstance(i.location, { userCount: i.userCount, stale: false, name });
       // フレンドがいるインスタンスは、人数を取ったばかりとして記録し、すぐに取り直さないようにする
       const members = byLoc().get(i.location);
       if (members) instanceCache.set(i.location, { userCount: i.userCount, members: memberKey(members), name });
@@ -444,13 +477,16 @@ export async function load() {
     setState('error', (e as Error).message);
     return;
   }
+  syncedAt = Date.now();
   const [friends, favs, favGroups] = await Promise.all([fetchFriends(), fetchFavorites(), fetchFavoriteGroups()]);
   setState({ favGroups, favTags: Object.fromEntries(favs.map(f => [f.favoriteId, f.tags])) });
-  await syncFriends(friends);
-  // ponytail: 一覧の取得から接続までの間のイベントは取りこぼす。気になるなら接続してから一覧を取る
+  applyFriends(friends);
+  // ponytail: 一覧の取得から接続までの間のイベントは取りこぼす（次の定期取得で直る）。気になるなら接続してから一覧を取る
   stopPipeline = connectPipeline({
     onEvent,
-    onReconnect: () => void syncFriends(),
+    onReconnect: () => void syncFriends().catch(() => {}),
     onStatus: live => setState('live', live),
   });
+  setInterval(syncIfDue, MINUTE);
+  document.addEventListener('visibilitychange', syncIfDue);
 }
