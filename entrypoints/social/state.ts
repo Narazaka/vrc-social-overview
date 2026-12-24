@@ -273,24 +273,26 @@ function applyFriends(friends: Friend[]) {
   for (const loc of byLoc().keys()) syncLoc(loc);
 }
 
-// 最後に一覧を取り始めた時刻と、それ以降に Pipeline で変わった人
+// 最後に一覧を取り始めた時刻と、各フレンドが Pipeline で最後に変わった時刻
 let syncedAt = 0;
-const changedSinceSync = new Set<string>();
+const changedAt = new Map<string, number>();
+// 届いたばかりのイベントは一覧にまだ反映されていないことがありうるので、取り始める少し前からのイベントを一覧より優先する
+const LIST_LAG = 30 * 1000;
 
-// フレンド一覧を取り直す。取っている間にイベントが届いた人は、一覧のほうが古いことがあるので今の状態を優先する
+// フレンド一覧を取り直す。取っている間や直前にイベントが届いた人は、一覧のほうが古いことがあるので今の状態を優先する
 async function syncFriends() {
   const startedAt = (syncedAt = Date.now());
-  changedSinceSync.clear();
   const fetched = await fetchFriends();
   // 取っている間に次の取得が始まっていたら、新しいほうに任せる
   if (startedAt !== syncedAt) return;
   const current = friendsById();
+  const isNewer = (id: string) => (changedAt.get(id) ?? 0) >= startedAt - LIST_LAG;
   const ids = new Set(fetched.map(f => f.id));
   // 取っている間に誰かが抜けると、ページの境目がずれて残っている人が漏れうるので、今回は一覧に無い人も消さない
-  const someoneLeft = [...changedSinceSync].some(id => !current.has(id));
+  const someoneLeft = [...changedAt].some(([id, at]) => at >= startedAt && !current.has(id));
   applyFriends([
-    ...fetched.flatMap(f => (changedSinceSync.has(f.id) ? (current.get(f.id) ?? []) : f)),
-    ...state.friends.filter(f => !ids.has(f.id) && (someoneLeft || changedSinceSync.has(f.id))),
+    ...fetched.flatMap(f => (isNewer(f.id) ? (current.get(f.id) ?? []) : f)),
+    ...state.friends.filter(f => !ids.has(f.id) && (someoneLeft || isNewer(f.id))),
   ]);
 }
 
@@ -312,6 +314,7 @@ const pickUser = (u: PipelineUser | undefined): Partial<Friend> =>
 
 // image: イベントに付いてきた画像。アバター画像が分からない人にだけ使う（分かっている画像を差し替えない）
 function patchFriend(id: string, patch: Partial<Friend>, image?: string) {
+  changedAt.set(id, Date.now());
   const i = state.friends.findIndex(f => f.id === id);
   const oldLoc = state.friends[i]?.location;
   if (i >= 0)
@@ -358,6 +361,7 @@ export function requestAvatar(id: string) {
 }
 
 function removeFriend(id: string) {
+  changedAt.set(id, Date.now());
   const f = friendsById().get(id);
   if (f?.currentAvatarImageUrl) knownAvatars.set(id, f.currentAvatarImageUrl);
   setState('friends', fs => fs.filter(x => x.id !== id));
@@ -368,7 +372,6 @@ function removeFriend(id: string) {
 function onEvent(type: string, c: any) {
   const id: string | undefined = c?.userId ?? c?.userid;
   if (!id) return;
-  changedSinceSync.add(id);
   logEvent(type, id, c);
   switch (type) {
     case 'friend-online':
@@ -484,7 +487,11 @@ export async function load() {
   // ponytail: 一覧の取得から接続までの間のイベントは取りこぼす（次の定期取得で直る）。気になるなら接続してから一覧を取る
   stopPipeline = connectPipeline({
     onEvent,
-    onReconnect: () => void syncFriends().catch(() => {}),
+    onReconnect: () => {
+      // 切れていた間のイベントは届いていないので、切れる前のイベントより一覧を優先する
+      changedAt.clear();
+      syncFriends().catch(() => {});
+    },
     onStatus: live => setState('live', live),
   });
   setInterval(syncIfDue, MINUTE);
