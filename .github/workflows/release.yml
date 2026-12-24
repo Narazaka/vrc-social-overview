@@ -1,8 +1,12 @@
 name: Release
 
+# 新しい版を出すには、package.json の version を上げて master に入れてから、次のどちらかを行う
+# - GitHub の Actions の画面で、master を選んで「Run workflow」を押す（タグはこのワークフローが作る）
+# - v0.0.0 の形のタグを push する
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -19,8 +23,22 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
-      # タグと package.json の version がずれたまま出さない
-      - run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - name: 出す版を決める
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          tag="v$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # タグと package.json の version がずれたまま出さない
+            [ "$tag" = "$GITHUB_REF_NAME" ] || fail "タグ $GITHUB_REF_NAME と package.json の版 $tag が違います"
+          else
+            # master 以外の内容や、もう出した版を出さない
+            [ "$GITHUB_REF" = refs/heads/master ] || fail "master で実行してください"
+            existing="$(git ls-remote origin "refs/tags/$tag")"
+            [ -z "$existing" ] || fail "$tag はもうあります。package.json の version を上げてください"
+            # タグはまだ無いので、リリースの作成時にこのコミットに付ける
+            echo "TARGET=$GITHUB_SHA" >> "$GITHUB_ENV"
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
 
       - run: pnpm format:check
       - run: pnpm check
@@ -28,7 +46,7 @@ jobs:
       - run: pnpm zip
       - run: pnpm zip:firefox
 
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes .output/*.zip
+      - run: gh release create "$TAG" ${TARGET:+--target "$TARGET"} --generate-notes .output/*.zip
         env:
           GH_TOKEN: ${{ github.token }}
 
