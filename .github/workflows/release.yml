@@ -93,7 +93,8 @@ jobs:
           FIREFOX_JWT_SECRET: ${{ secrets.FIREFOX_JWT_SECRET }}
           CHROME_API_VERSION: v2
           CHROME_SKIP_SUBMIT_REVIEW: 'false'
-          CHROME_CANCEL_PENDING: 'false'
+          # 前の版がまだ審査中だと新しい版を受け付けないので、前の版の審査を取り消してから出す
+          CHROME_CANCEL_PENDING: 'true'
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
           CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
           CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL: ${{ secrets.CHROME_SERVICE_ACCOUNT_CLIENT_EMAIL }}
